@@ -15,7 +15,9 @@ mod window;
 pub mod settings;
 mod surface_regions;
 
-pub use surface_regions::{BlurRegions, InputRegionActions, IntoRegionAction};
+pub use surface_regions::{
+    BlurRegions, InputRegionActions, IntoRegionAction, SurfaceRegionsCollector,
+};
 
 pub mod reexport {
     pub use exwlshellev::ActivationTokenSink;
@@ -43,6 +45,7 @@ pub mod reexport {
         Anchor as PopupAnchor, ConstraintAdjustment as PopupConstraintAdjustment,
         Gravity as PopupGravity,
     };
+    pub use exwlshellev::{DragAction, DragEnd, DragEndSink, DragIcon};
     pub use exwlshellev::{Extent, LayerSize, PixelSize};
     pub mod core {
         pub use iced_core::*;

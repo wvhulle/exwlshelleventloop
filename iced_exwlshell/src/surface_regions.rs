@@ -3,7 +3,10 @@ use std::any::Any;
 use exwlshellev::{InputRectangle, RegionAction, blur::BlurRegion};
 use iced_core::{
     Rectangle, Size, Vector,
-    widget::{Id, Operation, operation::Scrollable},
+    widget::{
+        Id, Operation,
+        operation::{Outcome, Scrollable},
+    },
 };
 
 use crate::error::RegionActionCastError;
@@ -14,10 +17,10 @@ pub struct BlurRegions(pub Vec<BlurRegion>);
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InputRegionActions(pub Vec<RegionAction>);
 
-#[derive(Default)]
-pub(crate) struct SurfaceRegionsCollector {
-    pub(crate) blur: Vec<BlurRegion>,
-    pub(crate) input: Vec<RegionAction>,
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SurfaceRegionsCollector {
+    pub blur: Vec<BlurRegion>,
+    pub input: Vec<RegionAction>,
     current_viewport: ScrollViewport,
     announced_viewport: ScrollViewport,
 }
@@ -199,8 +202,8 @@ impl IntoRegionAction for Rectangle {
     }
 }
 
-impl Operation for SurfaceRegionsCollector {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+impl SurfaceRegionsCollector {
+    fn within_announced_viewport(&mut self, operate: impl FnOnce(&mut Self)) {
         let outer_viewport = self.current_viewport;
         self.current_viewport = self.announced_viewport;
         operate(self);
@@ -208,18 +211,11 @@ impl Operation for SurfaceRegionsCollector {
         self.announced_viewport = outer_viewport;
     }
 
-    fn scrollable(
-        &mut self,
-        _id: Option<&Id>,
-        bounds: Rectangle,
-        _content_bounds: Rectangle,
-        translation: Vector,
-        _state: &mut dyn Scrollable,
-    ) {
+    fn announce_viewport(&mut self, bounds: Rectangle, translation: Vector) {
         self.announced_viewport = self.current_viewport.entered(bounds, translation);
     }
 
-    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+    fn collect(&mut self, state: &mut dyn Any) {
         let viewport = self.current_viewport;
         if let Some(BlurRegions(regions)) = state.downcast_ref::<BlurRegions>() {
             self.blur.extend(
@@ -235,6 +231,52 @@ impl Operation for SurfaceRegionsCollector {
                     .filter_map(|action| viewport.shown_region_action(*action)),
             );
         }
+    }
+}
+
+impl Operation for SurfaceRegionsCollector {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        self.within_announced_viewport(|collector| operate(collector));
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.announce_viewport(bounds, translation);
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        self.collect(state);
+    }
+}
+
+impl Operation<SurfaceRegionsCollector> for SurfaceRegionsCollector {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<SurfaceRegionsCollector>)) {
+        self.within_announced_viewport(|collector| operate(collector));
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        self.announce_viewport(bounds, translation);
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn Any) {
+        self.collect(state);
+    }
+
+    fn finish(&self) -> Outcome<SurfaceRegionsCollector> {
+        Outcome::Some(self.clone())
     }
 }
 
@@ -271,8 +313,17 @@ mod scroll_viewport_tests {
         let mut collector = SurfaceRegionsCollector::default();
         let viewport = Rectangle::new(iced_core::Point::new(100.0, 0.0), Size::new(200.0, 24.0));
         let mut payload = BlurRegions(rows);
-        collector.scrollable(None, viewport, viewport, translation, &mut StillScrollable);
-        collector.traverse(&mut |operation| operation.custom(None, viewport, &mut payload));
+        Operation::<()>::scrollable(
+            &mut collector,
+            None,
+            viewport,
+            viewport,
+            translation,
+            &mut StillScrollable,
+        );
+        Operation::<()>::traverse(&mut collector, &mut |operation| {
+            operation.custom(None, viewport, &mut payload)
+        });
         collector.blur
     }
 
@@ -299,9 +350,21 @@ mod scroll_viewport_tests {
     fn regions_after_the_scrollable_are_collected_unclipped() {
         let mut collector = SurfaceRegionsCollector::default();
         let viewport = Rectangle::new(iced_core::Point::new(100.0, 0.0), Size::new(200.0, 24.0));
-        collector.scrollable(None, viewport, viewport, Vector::ZERO, &mut StillScrollable);
-        collector.traverse(&mut |_operation| {});
-        collector.custom(None, viewport, &mut BlurRegions(vec![blur_row(400, 10)]));
+        Operation::<()>::scrollable(
+            &mut collector,
+            None,
+            viewport,
+            viewport,
+            Vector::ZERO,
+            &mut StillScrollable,
+        );
+        Operation::<()>::traverse(&mut collector, &mut |_operation| {});
+        Operation::<()>::custom(
+            &mut collector,
+            None,
+            viewport,
+            &mut BlurRegions(vec![blur_row(400, 10)]),
+        );
         assert_eq!(collector.blur, [blur_row(400, 10)]);
     }
 
@@ -315,8 +378,15 @@ mod scroll_viewport_tests {
             width: 40,
             height: 24,
         };
-        collector.scrollable(None, viewport, viewport, Vector::ZERO, &mut StillScrollable);
-        collector.traverse(&mut |operation| {
+        Operation::<()>::scrollable(
+            &mut collector,
+            None,
+            viewport,
+            viewport,
+            Vector::ZERO,
+            &mut StillScrollable,
+        );
+        Operation::<()>::traverse(&mut collector, &mut |operation| {
             operation.custom(
                 None,
                 viewport,
